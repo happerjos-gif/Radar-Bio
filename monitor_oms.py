@@ -13,6 +13,24 @@ WHO_DONS_URL = (
 )
 
 
+def traduzir_para_pt(texto: str) -> str:
+    try:
+        url = "https://translate.googleapis.com/translate_a/single"
+        params = {
+            "client": "gtx",
+            "sl": "en",
+            "tl": "pt",
+            "dt": "t",
+            "q": texto,
+        }
+        resp = requests.get(url, params=params, timeout=10)
+        resp.raise_for_status()
+        dados = resp.json()
+        return "".join(parte[0] for parte in dados[0] if parte[0])
+    except Exception:
+        return texto
+
+
 def enviar_telegram(mensagem: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {
@@ -53,13 +71,14 @@ def verificar_alertas():
         if not alerta_id or alerta_id in vistos:
             continue
 
-        titulo = item.get("Title", "Sem título")
+        titulo_en = item.get("Title", "Sem título")
+        titulo_pt = traduzir_para_pt(titulo_en)
         data = item.get("PublicationDateAndTime", "")[:10]
         link = f"https://www.who.int/emergencies/disease-outbreak-news/item/{alerta_id}"
 
         msg = (
             f"🚨 <b>Novo Alerta OMS (DON)</b>\n\n"
-            f"<b>Título:</b> {titulo}\n"
+            f"<b>Título:</b> {titulo_pt}\n"
             f"<b>Data:</b> {data}\n"
             f"🔗 <a href='{link}'>Ler boletim oficial</a>"
         )
