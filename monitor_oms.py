@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import requests
 
 TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
@@ -13,7 +14,14 @@ WHO_DONS_URL = (
 )
 
 
+def limpar_html(texto: str) -> str:
+    texto_limpo = re.sub(r"<[^>]+>", " ", texto or "")
+    return re.sub(r"\s+", " ", texto_limpo).strip()
+
+
 def traduzir_para_pt(texto: str) -> str:
+    if not texto:
+        return ""
     try:
         url = "https://translate.googleapis.com/translate_a/single"
         params = {
@@ -21,7 +29,7 @@ def traduzir_para_pt(texto: str) -> str:
             "sl": "en",
             "tl": "pt",
             "dt": "t",
-            "q": texto,
+            "q": texto[:1500],  # evita exceder o limite da tradução
         }
         resp = requests.get(url, params=params, timeout=10)
         resp.raise_for_status()
@@ -37,7 +45,7 @@ def enviar_telegram(mensagem: str):
         "chat_id": CHAT_ID,
         "text": mensagem,
         "parse_mode": "HTML",
-        "disable_web_page_preview": False,
+        "disable_web_page_preview": True,
     }
     resp = requests.post(url, json=payload, timeout=15)
     resp.raise_for_status()
@@ -73,6 +81,11 @@ def verificar_alertas():
 
         titulo_en = item.get("Title", "Sem título")
         titulo_pt = traduzir_para_pt(titulo_en)
+
+        resumo_bruto = item.get("Overview") or item.get("Summary") or ""
+        resumo_en = limpar_html(resumo_bruto)
+        resumo_pt = traduzir_para_pt(resumo_en[:500]) if resumo_en else ""
+
         data = item.get("PublicationDateAndTime", "")[:10]
         link = f"https://www.who.int/emergencies/disease-outbreak-news/item/{alerta_id}"
 
@@ -80,8 +93,11 @@ def verificar_alertas():
             f"🚨 <b>Novo Alerta OMS (DON)</b>\n\n"
             f"<b>Título:</b> {titulo_pt}\n"
             f"<b>Data:</b> {data}\n"
-            f"🔗 <a href='{link}'>Ler boletim oficial</a>"
         )
+        if resumo_pt:
+            msg += f"\n<b>Resumo:</b> {resumo_pt}\n"
+        msg += f"\n🔗 <a href='{link}'>Ler boletim oficial</a>"
+
         enviar_telegram(msg)
         vistos.add(alerta_id)
         novos_enviados += 1
