@@ -1,42 +1,76 @@
-name: Monitor de Alertas OMS
+import json
+import os
+import requests
 
-on:
-  schedule:
-    # Corre de 6 em 6 horas (00:00, 06:00, 12:00, 18:00 UTC)
-    - cron: '0 */6 * * *'
-  workflow_dispatch: # Permite correr manualmente para testar
+TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
+CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+STATE_FILE = "vistos.json"
 
-permissions:
-  contents: write
+WHO_DONS_URL = (
+    "https://www.who.int/api/news/diseaseoutbreaknews"
+    "?sf_provider=dynamicProvider372&sf_culture=en"
+    "&$orderby=PublicationDateAndTime%20desc&$top=10"
+)
 
-jobs:
-  verificar:
-    runs-on: ubuntu-latest
 
-    steps:
-      - name: Clonar repositório
-        uses: actions/checkout@v4
+def enviar_telegram(mensagem: str):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    payload = {
+        "chat_id": CHAT_ID,
+        "text": mensagem,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": False,
+    }
+    resp = requests.post(url, json=payload, timeout=15)
+    resp.raise_for_status()
 
-      - name: Configurar Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
 
-      - name: Instalar dependências
-        run: pip install requests
+def carregar_vistos() -> set:
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            try:
+                return set(json.load(f))
+            except json.JSONDecodeError:
+                return set()
+    return set()
 
-      - name: Executar monitor da OMS
-        env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python monitor_oms.py
 
-      - name: Atualizar vistos.json se houver novos alertas
-        run: |
-          if [ -n "$(git status --porcelain vistos.json)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add vistos.json
-            git commit -m "chore: atualizar vistos.json com novos alertas OMS"
-            git push
-          fi
+def salvar_vistos(vistos: set):
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(sorted(vistos), f, indent=2)
+
+
+def verificar_alertas():
+    vistos = carregar_vistos()
+    novos_enviados = 0
+
+    resp = requests.get(WHO_DONS_URL, timeout=20)
+    resp.raise_for_status()
+    alertas = resp.json().get("value", [])
+
+    for item in reversed(alertas):
+        alerta_id = item.get("UrlName") or item.get("Id")
+        if not alerta_id or alerta_id in vistos:
+            continue
+
+        titulo = item.get("Title", "Sem título")
+        data = item.get("PublicationDateAndTime", "")[:10]
+        link = f"https://www.who.int/emergencies/disease-outbreak-news/item/{alerta_id}"
+
+        msg = (
+            f"🚨 <b>Novo Alerta OMS (DON)</b>\n\n"
+            f"<b>Título:</b> {titulo}\n"
+            f"<b>Data:</b> {data}\n"
+            f"🔗 <a href='{link}'>Ler boletim oficial</a>"
+        )
+        enviar_telegram(msg)
+        vistos.add(alerta_id)
+        novos_enviados += 1
+
+    if novos_enviados > 0:
+        salvar_vistos(vistos)
+    print(f"Concluído. Novos alertas enviados: {novos_enviados}")
+
+
+if __name__ == "__main__":
+    verificar_alertas()
